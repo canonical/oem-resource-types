@@ -50,7 +50,7 @@ jobs:
     outputs:
       items: ${{ steps.plan.outputs.items }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -144,7 +144,7 @@ jobs:
       # Only main publishes; pull requests and other branches only build and smoke-test.
       PUSH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Lint resource scripts
         run: |
