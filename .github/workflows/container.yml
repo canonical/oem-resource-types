@@ -1,0 +1,216 @@
+name: Container images
+
+on:
+  workflow_dispatch:
+    inputs:
+      resource:
+        description: 'Resource type to build (or "all")'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - autopkgtest
+          - deb-versions
+          - dput-ppa
+          - http
+          - jenkins
+          - jira
+          - launchpad-bug
+          - lp-api
+          - mattermost-notification
+          - rclone
+          - samba
+          - trigger
+          - webdav
+  schedule:
+    # Weekly full rebuild picks up base image and archive updates.
+    - cron: '0 0 * * SUN'
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  # Split by event so a scheduled run cannot replace a pending push run.
+  group: container-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      items: ${{ steps.plan.outputs.items }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select images to build
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RESOURCE: ${{ inputs.resource }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          mapfile -t all_resources < <(find . -mindepth 2 -maxdepth 2 -name Dockerfile -printf '%h\n' | sed 's|^\./||' | sort)
+          selected=()
+
+          case "$EVENT_NAME" in
+            schedule)
+              selected=("${all_resources[@]}")
+              ;;
+            workflow_dispatch)
+              if [ -z "$INPUT_RESOURCE" ] || [ "$INPUT_RESOURCE" = "all" ]; then
+                selected=("${all_resources[@]}")
+              else
+                selected=("$INPUT_RESOURCE")
+              fi
+              ;;
+            push|pull_request)
+              if [ "$EVENT_NAME" = "pull_request" ]; then
+                base="$PR_BASE"
+                head="$PR_HEAD"
+              else
+                base="$PUSH_BEFORE"
+                head="$PUSH_AFTER"
+              fi
+
+              if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+                selected=("${all_resources[@]}")
+              else
+                mapfile -t changed < <(git diff --name-only "$base" "$head")
+                if printf '%s\n' "${changed[@]}" | grep -qx '.github/workflows/container.yml'; then
+                  selected=("${all_resources[@]}")
+                else
+                  mapfile -t selected < <(
+                    printf '%s\n' "${changed[@]}" \
+                      | cut -d/ -f1 \
+                      | sort -u \
+                      | while IFS= read -r dir; do
+                          [ -n "$dir" ] && [ -f "$dir/Dockerfile" ] && echo "$dir"
+                        done
+                  )
+                fi
+              fi
+              ;;
+          esac
+
+          items='[]'
+          for res in "${selected[@]}"; do
+            if [ "$res" = "autopkgtest" ]; then
+              for series in latest resolute noble jammy focal; do
+                tag="autopkgtest"
+                if [ "$series" != "latest" ]; then
+                  tag="autopkgtest-${series}"
+                fi
+                items=$(jq -c --arg r "$res" --arg t "$tag" --arg b "TAG=${series}" \
+                  '. + [{resource: $r, tag: $t, build_arg: $b}]' <<< "$items")
+              done
+            else
+              items=$(jq -c --arg r "$res" --arg t "$res" \
+                '. + [{resource: $r, tag: $t, build_arg: ""}]' <<< "$items")
+            fi
+          done
+
+          echo "Planned build matrix: $items"
+          echo "items=$items" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.items != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.plan.outputs.items) }}
+    env:
+      # Only main publishes; pull requests and other branches only build and smoke-test.
+      PUSH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint resource scripts
+        run: |
+          set -euo pipefail
+          res="${{ matrix.item.resource }}"
+          for f in check in out; do
+            bash -n "$res/$f"
+          done
+          shopt -s nullglob
+          for py in "$res"/*.py; do
+            python3 -m py_compile "$py"
+          done
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./${{ matrix.item.resource }}
+          build-args: ${{ matrix.item.build_arg }}
+          load: true
+          push: false
+          tags: ${{ env.IMAGE }}:${{ matrix.item.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+
+      - name: Smoke test image
+        run: |
+          set -euo pipefail
+          res="${{ matrix.item.resource }}"
+          img="${{ env.IMAGE }}:${{ matrix.item.tag }}"
+          case "$res" in
+            autopkgtest)             bins="jq autopkgtest dpkg-source" ;;
+            deb-versions)            bins="jq apt-cache ubuntu-distro-info" ;;
+            dput-ppa)                bins="jq dput python3" ;;
+            http)                    bins="jq curl" ;;
+            jenkins)                 bins="jq curl" ;;
+            jira)                    bins="jq curl" ;;
+            launchpad-bug)           bins="jq lp-api parallel" ;;
+            lp-api)                  bins="jq lp-api" ;;
+            mattermost-notification) bins="jq curl" ;;
+            rclone)                  bins="jq rclone" ;;
+            samba)                   bins="jq smbclient" ;;
+            trigger)                 bins="jq uuidgen" ;;
+            webdav)                  bins="jq cadaver" ;;
+            *)                       bins="jq" ;;
+          esac
+          docker run --rm --entrypoint /bin/bash "$img" -ec "
+            for f in /opt/resource/check /opt/resource/in /opt/resource/out; do
+              test -x \"\$f\"
+            done
+            for b in $bins; do
+              command -v \"\$b\" >/dev/null
+            done
+          "
+
+      - name: Log in to GitHub Container Registry
+        if: env.PUSH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image
+        if: env.PUSH == 'true'
+        run: docker push "${{ env.IMAGE }}:${{ matrix.item.tag }}"

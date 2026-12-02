@@ -1,0 +1,354 @@
+#!/bin/bash
+
+set -euo pipefail
+IFS=$'\n\t'
+debug="false"
+
+clearup ()
+{
+    if [ "$debug" = "false" ]; then
+        rm -f "$tmp"
+    fi
+}
+
+trap clearup EXIT INT TERM
+
+tmp=$(mktemp -u /tmp/json-XXXXXX)
+tmp2=$(mktemp -u /tmp/json-XXXXXX)
+
+exec 3>&1
+exec 1>&2
+
+payload="$(cat <&0)"
+
+debug=$(jq -r '.source.debug // "false"' <<< "$payload")
+
+if [ "$0" = '/opt/resource/out' ]; then
+    jq -n '{}' >&3  # noop
+    exit
+fi
+
+if [ "$(jq -r '.source | has("oauth_consumer_key")' <<< "$payload")" = 'true' ]; then
+    oauth_consumer_key=$(jq -r '.source.oauth_consumer_key // ""' <<< "$payload")
+    oauth_token=$(jq -r '.source.oauth_token // ""' <<< "$payload")
+    oauth_token_secret=$(jq -r '.source.oauth_token_secret // ""' <<< "$payload")
+    export LAUNCHPAD_TOKEN="$oauth_token:$oauth_token_secret:$oauth_consumer_key"
+fi
+
+if [ "$debug" = "verbose" ]; then
+    set -x
+fi
+
+timeout=$(jq -r '.source.timeout // "10s"' <<< "$payload")
+
+if [ "$(jq -r '.source | has("id")' <<< "$payload")" = 'true' ]; then
+    case "$(jq -r '.source.id | type' <<< "$payload")" in
+        ('number')
+            id=("$(jq -r .source.id <<< "$payload")")
+            ;;
+        ('array')
+            mapfile -t id < <(jq -r '.source.id | .[]' <<< "$payload")
+            ;;
+        (*)
+            echo "Invalid input for .source.id"
+            exit 1
+            ;;
+    esac
+else
+    id=()
+fi
+
+failed_when_total_zero=$(jq -r '.source.failed_when_total_zero // "false"' <<< "$payload")
+
+if [ "$(jq -r '.source | has("status")' <<< "$payload")" = 'true' ]; then
+    case "$(jq -r '.source.status | type' <<< "$payload")" in
+        ('string')
+            status=("$(jq -r .source.status <<< "$payload")")
+            ;;
+        ('array')
+            mapfile -t status < <(jq -r '.source.status | .[]' <<< "$payload")
+            ;;
+        (*)
+            echo "Invalid input for .source.status"
+            exit 1
+            ;;
+    esac
+else
+    status=()
+fi
+
+if [ "$(jq -r '.source | has("project")' <<< "$payload")" = 'true' ]; then
+    project="$(jq -r .source.project <<< "$payload")"
+else
+    project=''
+fi
+
+if [ "$(jq -r '.source | has("tag")' <<< "$payload")" = 'true' ]; then
+    case "$(jq -r '.source.tag | type' <<< "$payload")" in
+        ('number')
+            tag=("$(jq -r '.source.tag' <<< "$payload")")
+            ;;
+        ('string')
+            tag=("$(jq -r '.source.tag' <<< "$payload")")
+            ;;
+        ('array')
+            mapfile -t tag < <(jq -r '.source.tag|.[]' <<< "$payload" | sort)
+            ;;
+        (*)
+            echo "Type '$(jq -r '.source.tag | type' <<< "$payload")' input is invalid for .source.tag"
+            exit 1
+            ;;
+    esac
+else
+    tag=()
+fi
+
+auto_mode="$(jq -r '.source.auto_mode // "false"' <<< "$payload")"
+parallel="$(jq -r '.source.parallel // "false"' <<< "$payload")"
+modified_since="$(jq -r '.source.modified_since // ""' <<< "$payload")"
+created_since="$(jq -r '.source.created_since // ""' <<< "$payload")"
+created_before="$(jq -r '.source.created_before // ""' <<< "$payload")"
+old_date_last_updated="$(jq -r '.version.date_last_updated // ""' <<< "$payload")"
+old_modified_since="$(jq -r '.version.modified_since // ""' <<< "$payload")"
+
+# Backward Compatibility
+if [ -n "$modified_since" ] && [ "$modified_since" = "auto" ]; then
+    auto_mode="true"
+    modified_since=""
+fi
+
+if [ "$(jq -r '.version | has("digest")' <<< "$payload")" = 'true' ]; then
+    digest="$(jq -r '.version.digest' <<< "$payload")"
+else
+    digest=''
+fi
+
+declare -A etag=()
+declare -A title=()
+declare -a args=()
+
+for name in "${tag[@]}"; do
+    args+=("tags==$name")
+done
+
+if [ -n "${tag[*]}" ]; then
+    case "$(jq -r '.source.combinator // "any"' <<< "$payload")" in
+        (all)
+            args+=('tags_combinator==All')
+            ;;
+        (any)
+            args+=('tags_combinator==Any')
+            ;;
+    esac
+fi
+
+if [ "$auto_mode" = 'true' ]; then
+    if [ "$0" = /opt/resource/check ] && [ -n "$old_date_last_updated" ]; then
+        args+=("modified_since==$old_date_last_updated")
+    elif [ "$0" = /opt/resource/in ] && [ -n "$old_modified_since" ]; then
+        args+=("modified_since==$old_modified_since")
+    elif [ -n "$modified_since" ]; then
+        args+=("modified_since==$modified_since")
+    fi
+elif [ -n "$modified_since" ]; then
+    args+=("modified_since==$modified_since")
+fi
+
+if [ -n "$created_since" ]; then
+    args+=("created_since==$created_since")
+fi
+
+if [ -n "$created_before" ]; then
+    args+=("created_before==$created_before")
+fi
+
+for name in "${status[@]}"; do
+    case "$name" in
+        ("New"|"Incomplete"|"Opinion"|"Invalid"|"Won't Fix"|"Expired"|"Confirmed"|"Triaged"|"In Progress"|"Fix Committed"|"Fix Released")
+            args+=("status==$name")
+            ;;
+        ('*')
+            for arg in "New" "Incomplete" "Opinion" "Invalid" "Won't Fix" "Expired" "Confirmed" "Triaged" "In Progress" "Fix Committed" "Fix Released"; do
+                args+=("status==$arg")
+            done
+            ;;
+        (*)
+            echo "$name is not a valid status."
+            exit 1
+            ;;
+    esac
+done
+
+if [ -n "$project" ]; then
+    echo lp-api get "$project" ws.op==searchTasks "${args[@]}"
+    lp-api -timeout "$timeout" get "$project" ws.op==searchTasks "${args[@]}" > "$tmp"
+
+    if [ "$(jq -r 'has("total_size_link")' < "$tmp")" = "true" ]; then
+        total=$(lp-api -timeout "$timeout" .total_size_link < "$tmp")
+    else
+        total=$(jq -r '.total_size' < "$tmp")
+    fi
+
+    echo "Total: $total"
+    if [ "$failed_when_total_zero" = "true" ] && [ "$total" = "0" ]; then
+        exit 1
+    fi
+
+    while read -r bug_link; do
+        id+=("$(basename "$bug_link")")
+    done < <(jq -r '.entries | .[] | .bug_link' < "$tmp")
+    echo -en "\rCollected ${#id[@]} IDs"
+
+    while [ "$(jq -r 'has("next_collection_link")' < "$tmp")" = "true" ]; do
+        lp-api -timeout "$timeout" .next_collection_link < "$tmp" > "$tmp2"
+        mv "$tmp2" "$tmp"
+        while read -r bug_link; do
+            id+=("$(basename "$bug_link")")
+        done < <(jq -r '.entries | .[] | .bug_link' < "$tmp")
+        echo -en "\rCollected ${#id[@]} IDs"
+    done
+    echo ""
+fi
+
+if [ -z "${id[*]}" ]; then
+    case "$0" in
+        ('/opt/resource/check')
+            if [ "$auto_mode" = 'true' ]; then
+                json='[{"digest":"'"$digest"'","date_last_updated":"'"$old_date_last_updated"'","modified_since":"'"$old_modified_since"'"}]'
+            else
+                json='[{"digest":"'"$digest"'"}]'
+            fi
+            ;;
+        ('/opt/resource/in')
+            if [ "$auto_mode" = 'true' ]; then
+                json='{"version":{"digest":"'"$digest"'","date_last_updated":"'"$old_date_last_updated"'","modified_since":"'"$old_modified_since"'"}}'
+            else
+                json='{"version":{"digest":"'"$digest"'"}}'
+            fi
+            ;;
+    esac
+    jq -n "$json" >&3
+    exit
+fi
+
+mapfile -t bugs < <(sort -u -n <<<"${id[*]}")
+
+if [ "$auto_mode" = 'true' ]; then
+    if [ -n "$old_date_last_updated" ]; then
+        new_modified_since="$old_date_last_updated"
+    else
+        new_modified_since=''
+    fi
+fi
+
+if [ "$0" = '/opt/resource/in' ]; then
+    cd "$1"
+fi
+
+if [ "$parallel" = "true" ]; then
+    parallel --retries 3 "(lp-api -timeout \"$timeout\" get bugs/{} > {}.json && echo -en \"\\rFetched \$(ls | wc -l)/${#bugs[@]} bugs\") || (echo -en \"\\rFetched \$(ls | wc -l)/${#bugs[@]} bugs\" && false)" ::: "${bugs[@]}"
+    if [ "$0" = '/opt/resource/in' ]; then
+        mkdir tasks
+        echo ""
+        parallel --retries 3 "(lp-api -timeout \"$timeout\" get bugs/{}/bug_tasks > tasks/{}.json && echo -en \"\\rFetched \$(ls tasks | wc -l)/${#bugs[@]} tasks\") || (echo -en \"\\rFetched \$(ls tasks | wc -l)/${#bugs[@]} tasks\" && false)" ::: "${bugs[@]}"
+    fi
+else
+    if [ "$0" = '/opt/resource/in' ]; then
+        mkdir tasks
+    fi
+    for idx in "${!bugs[@]}"; do
+        echo -en "\rFetching $((idx + 1))/${#bugs[@]} IDs"
+        bug="${bugs[$idx]}"
+        lp-api -timeout "$timeout" get bugs/"$bug" > "$bug".json
+        if [ -d tasks ]; then
+            lp-api -timeout "$timeout" get bugs/"$bug"/bug_tasks > tasks/"$bug".json
+        fi
+    done
+fi
+
+new_date_last_updated=''
+echo ""
+for idx in "${!bugs[@]}"; do
+    bug="${bugs[$idx]}"
+    etag[$bug]=$(jq -r .http_etag < "$bug".json)
+    title[$bug]=$(jq -r .title < "$bug".json | sed -e 's/\\/\\\\/g' -e 's/\"/\\\"/g')
+    if [ "$auto_mode" = 'true' ]; then
+        last_updated="$(jq -r .date_last_updated < "$bug".json)"
+        if [[ "$last_updated" > "$new_date_last_updated" ]]; then
+            new_date_last_updated="$last_updated"
+        fi
+    fi
+    echo -en "\rProcessed $((idx + 1))/${#bugs[@]} IDs"
+done
+
+digest="sha256:$(echo "${id[@]}" "${etag[@]}" | sha256sum | awk '{print $1}')"
+
+case "$0" in
+    ('/opt/resource/check')
+        if [ "$auto_mode" = 'true' ]; then
+            json="$(cat <<ENDLINE
+[
+    {
+        "digest": "$digest",
+        "date_last_updated": "$new_date_last_updated",
+        "modified_since": "$new_modified_since"
+    }
+]
+ENDLINE
+)"
+        else
+            json="$(cat <<ENDLINE
+[
+    {
+        "digest": "$digest"
+    }
+]
+ENDLINE
+)"
+        fi
+        ;;
+    ('/opt/resource/in')
+        if [ "$auto_mode" = 'true' ]; then
+            json="$(cat <<ENDLINE
+{
+    "version": {
+        "digest": "$digest",
+        "date_last_updated": "$new_date_last_updated",
+        "modified_since": "$new_modified_since"
+    },
+    "metadata": [
+ENDLINE
+)"
+        else
+            json="$(cat <<ENDLINE
+{
+    "version": {
+        "digest": "$digest"
+    },
+    "metadata": [
+ENDLINE
+)"
+        fi
+        for bug in "${bugs[@]}"; do
+            json+="$(cat <<ENDLINE
+        {
+            "name": "$bug",
+            "value": "${title[$bug]}"
+        }
+ENDLINE
+)"
+            if [ "$bug" != "${bugs[-1]}" ]; then
+                json+=","
+            fi
+        done
+        json+="$(cat <<ENDLINE
+    ]
+}
+ENDLINE
+)"
+        ;;
+esac
+
+echo "$json" > "$tmp"
+sed -i 's/\t/ /g' "$tmp"
+jq -n --slurpfile all "$tmp" '$all[0]' >&3

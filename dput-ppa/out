@@ -1,0 +1,106 @@
+#!/bin/bash
+
+set -euo pipefail
+
+clearup ()
+{
+    rm -f /tmp/private.key
+    rm -fr "$HOME"/.gnupg
+}
+
+trap clearup EXIT INT TERM
+
+exec 3>&1
+exec 1>&2
+
+payload="$(cat <&0)"
+
+if [ "$(jq -r '.source | has("fingerprint")' <<< "$payload")" = 'true' ]; then
+    fingerprint=$(jq -r .source.fingerprint <<< "$payload")
+else
+    echo "You need to provide the fingerprint of GPG key."
+    exit 1
+fi
+
+if [ "$(jq -r '.source | has("passphrase")' <<< "$payload")" = 'true' ]; then
+    passphrase=$(jq -r .source.passphrase <<< "$payload")
+else
+    echo "You need to provide the passphrase of GPG key."
+    exit 1
+fi
+
+if [ "$(jq -r '.source | has("private_key")' <<< "$payload")" = 'true' ]; then
+    private_key=$(jq -r .source.private_key <<< "$payload")
+else
+    echo "You need to provide the GPG private key to sign Debian source packages."
+    exit 1
+fi
+
+if [ "$(jq -r '.params | has("ppa")' <<< "$payload")" = 'true' ]; then
+    ppa=$(jq -r .params.ppa <<< "$payload")
+elif [ "$(jq -r '.source | has("ppa")' <<< "$payload")" = 'true' ]; then
+    ppa=$(jq -r .source.ppa <<< "$payload")
+else
+    ppa=''
+fi
+
+if [ "$(jq -r '.params | has("check_versions")' <<< "$payload")" = 'true' ]; then
+    versions=$(jq -r .params.check_versions <<< "$payload")
+elif [ "$(jq -r '.source | has("check_versions")' <<< "$payload")" = 'true' ]; then
+    versions=$(jq -r .source.check_versions <<< "$payload")
+else
+    versions='check_versions'
+fi
+
+if [ "$(jq -r '.params | has("path")' <<< "$payload")" = 'true' ]; then
+    path=$(jq -r .params.path <<< "$payload")
+else
+    path=''
+fi
+
+case "$0" in
+    (/opt/resource/check)
+        # $1 doesn't exist.
+        json='[{"ppa":"'"$ppa"'","gpg":"'"$fingerprint"'"}]'
+        ;;
+    (/opt/resource/in)
+        cd "$1" # /tmp/build/get
+        json='{"version":{"ppa":"'"$ppa"'","gpg":"'"$fingerprint"'"}}'
+        ;;
+    (/opt/resource/out)
+        cd "$1" # /tmp/build/put
+        if [ -z "$ppa" ]; then
+            echo "You need to provide the ppa."
+            exit 1
+        fi
+        if [ -z "$path" ]; then
+            echo "You need to provide the path."
+            exit 1
+        fi
+        echo "$private_key" > /tmp/private.key
+        echo "$passphrase" | gpg --passphrase-fd 0 --pinentry-mode loopback --import /tmp/private.key
+        while read -r source_changes; do
+            if [ -f "$versions"/versions.log ]; then
+                package=$(grep ^Source "$source_changes" | awk '{print $2}')
+                version=$(grep ^Version "$source_changes" | awk '{print $2}')
+                while read -r pkg ver _; do
+                    if [ "$pkg" = "$package" ]; then
+                        if dpkg --compare-versions "$version" lt "$ver"; then
+                            echo "$(basename "$source_changes") is less than $ver in the archives."
+                            exit 1
+                        elif dpkg --compare-versions "$version" eq "$ver"; then
+                            echo "$(basename "$source_changes") is equal to $ver in the archives."
+                            exit 1
+                        fi
+                    fi
+                done < "$versions"/versions.log
+            fi
+            echo "$passphrase" | debsign -p'gpg --passphrase-fd 0 --pinentry-mode loopback' -S -k"$fingerprint" "$source_changes"
+            "$(dirname "$0")/dput_proxy.py" "$ppa" "$source_changes"
+        done < <(find "$path" -name '*_source.changes')
+
+        json='{"version":{"ppa":"'"$ppa"'","gpg":"'"$fingerprint"'"}}'
+        ;;
+esac
+
+jq -n "$json" >&3

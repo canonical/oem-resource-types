@@ -1,0 +1,354 @@
+#!/bin/bash
+
+set -euo pipefail
+
+clearup ()
+{
+    rm -f /tmp/source-setup-commands.sh /tmp/params-setup-commands.sh
+}
+
+# The image's package index is baked when the image is built, so it goes stale
+# as the archive moves on and apt ends up asking for versions that have already
+# been superseded and dropped from the pool.  Only refresh it when that bites,
+# to keep the common case fast.
+apt_install ()
+{
+    if ! apt-get install --yes "$@"; then
+        apt-get update
+        apt-get install --yes "$@"
+    fi
+}
+
+trap clearup EXIT INT TERM
+
+exec 3>&1
+exec 1>&2
+
+payload="$(cat <&0)"
+
+if [ "$0" = '/opt/resource/check' ]; then
+    echo '[{"digest":"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]' >&3
+    exit
+elif [ "$0" = '/opt/resource/in' ]; then
+    cd "$1"
+    if [ "$(jq -r '.params | has("skip") // false' <<< "$payload")" = 'true' ]; then
+        skip="true"
+    else
+        skip="false"
+    fi
+    max_depth=$(jq -r '.params | has("max_depth") // 2' <<< "$payload")
+
+    log=$(jq -r '.version.log // ""' <<< "$payload")
+    if [ "$skip" = "false" ] && [ -n "$log" ]; then
+        case "$log" in
+            (https://paste.ubuntu.com/p/*)
+                curl -fsSL "$log" | grep -A 999999999 '<div class="paste"><pre>' | grep -B 999999999 "^</pre>" | sed -e "s/.*<pre><span><\/span>//" -e "s/^<\/pre>.*//" > log.log
+                echo "$log" > log.link
+                ;;
+            (https://paste.debian.net/*)
+                curl -fsSL "$log" | grep -A 999999999 '<div class="highlight"><pre>' | grep -B 999999999 "^</pre>" | sed -e "s/.*<pre><span><\/span>//" -e "s/^<\/pre>.*//" > log.log
+                echo "$log" > log.link
+                ;;
+        esac
+    fi
+
+    summary=$(jq -r '.version.summary // ""' <<< "$payload")
+    if [ "$skip" = "false" ] && [ -n "$summary" ]; then
+        case "$summary" in
+            (https://paste.ubuntu.com/p/*)
+                curl -fsSL "$summary" | grep -A 999999999 '<div class="paste"><pre>' | grep -B 999999999 "^</pre>" | sed -e "s/.*<pre><span><\/span>//" -e "s/^<\/pre>.*//" > summary.log
+                echo "$summary" > summary.link
+                ;;
+            (https://paste.debian.net/*)
+                curl -fsSL "$summary" | grep -A 999999999 '<div class="highlight"><pre>' | grep -B 999999999 "^</pre>" | sed -e "s/.*<pre><span><\/span>//" -e "s/^<\/pre>.*//" > summary.log
+                echo "$summary" > summary.link
+                ;;
+        esac
+    fi
+
+    package=$(jq -r .version.package <<< "$payload")
+    version=$(jq -r .version.version <<< "$payload")
+    url=$(jq -r '.version.url // ""' <<< "$payload")
+    if [ -n "$url" ]; then
+        TARGET=$(basename "$url")
+        echo "$url" >> "$TARGET".link
+    fi
+
+    WEBDAV="$(jq -r '.source.webdav // ""' <<< "$payload")"
+    USERNAME="$(jq -r '.source.username // ""' <<< "$payload")"
+    PASSWORD="$(jq -r '.source.password // ""' <<< "$payload")"
+
+    if [ "$skip" = "false" ] && [ -n "$WEBDAV" ] && [ -n "$url" ]; then
+        apt_install rclone
+        mkdir -p ~/.config/rclone
+        cat > ~/.config/rclone/rclone.conf <<ENDLINE
+[remote]
+type = webdav
+url = $WEBDAV
+vendor = other
+user = $USERNAME
+pass = $(rclone obscure "$PASSWORD")
+ENDLINE
+        args=(-P -L --ignore-times --max-depth="$max_depth")
+        rclone copy "${args[@]}" remote:"$TARGET" .
+fi
+
+    if [ -z "$url" ]; then
+        json=$(cat <<ENDLINE
+{
+  "version": $(jq -c -M '.version' <<< "$payload"),
+  "metadata": [
+    {"name": "$package", "value": "$version"}
+  ]
+}
+ENDLINE
+)
+    else
+        json=$(cat <<ENDLINE
+{
+  "version": $(jq -c -M '.version' <<< "$payload"),
+  "metadata": [
+    {"name": "$package", "value": "$version"},
+    {"name": "url",     "value": "$url"}
+  ]
+}
+ENDLINE
+)
+    fi
+    jq -n "$json" >&3
+    exit
+fi
+
+cd "$1"
+
+if [ "$(jq -r '.params | has("path")' <<< "$payload")" = 'true' ]; then
+    path=$(jq -r .params.path <<< "$payload")
+else
+    echo "You need to provide the path."
+    exit 1
+fi
+
+if [ "$(jq -r '.source | has("pastebin")' <<< "$payload")" = 'true' ]; then
+    PASTEBIN=1
+    cat > ~/.pastebinit.xml <<ENDLINE
+<pastebinit>
+    <pastebin>$(jq -r .source.pastebin <<< "$payload")</pastebin>
+    <author>$(jq -r .source.author <<< "$payload")</author>
+    <format>$(jq -r .source.format <<< "$payload")</format>
+</pastebinit>
+ENDLINE
+else
+    PASTEBIN=
+fi
+
+WEBDAV="$(jq -r '.source.webdav // ""' <<< "$payload")"
+USERNAME="$(jq -r '.source.username // ""' <<< "$payload")"
+PASSWORD="$(jq -r '.source.password // ""' <<< "$payload")"
+
+cd "$path"
+
+debian=$(jq -r '.params.debian // ""' <<< "$payload")
+if [ -n "$debian" ]; then
+    if [ -d "../$debian/debian" ]; then
+        rm -fr debian
+        cp -rv "../$debian/debian" .
+    elif [ -f "../$debian/changelog" ] && [ -f "../$debian/control" ] && [ -f "../$debian/copyright" ] && [ -f "../$debian/rules" ]; then
+        rm -fr debian
+        mkdir debian
+        cp -rv "../$debian/*" debian
+    else
+        echo "$debian is not a Debian packaging folder."
+        exit 1
+    fi
+fi
+
+SOURCE="$(dpkg-parsechangelog --show-field Source -l debian/changelog)"
+VERSION="$(dpkg-parsechangelog --show-field Version -l debian/changelog)"
+
+if [ -d .git ]; then
+    apt_install git
+    SHA=-$(git rev-parse --short HEAD)
+else
+    SHA=""
+fi
+series="$(lsb_release -cs)"
+
+if [ "$(jq -r '.params | has("args")' <<< "$payload")" = 'true' ]; then
+    mapfile -t ARGS < <(jq -r '.params.args|.[]' <<< "$payload")
+else
+    ARGS=("--apt-upgrade" "--quiet")
+fi
+
+TARGET="$SOURCE-$VERSION$SHA-in-linux-container-$series"
+ARGS+=("--summary-file=$TARGET-summary.log")
+ARGS+=("--log-file=$TARGET-complete.log")
+ARGS+=("--output-dir=$TARGET")
+
+if [ "$(jq -r '.source | has("setup-commands")' <<< "$payload")" = 'true' ]; then
+    jq -r '.source."setup-commands"' <<< "$payload" > /tmp/source-setup-commands.sh
+    chmod +x /tmp/source-setup-commands.sh
+    ARGS+=("--setup-commands=/tmp/source-setup-commands.sh")
+fi
+
+if [ "$(jq -r '.params | has("setup-commands")' <<< "$payload")" = 'true' ]; then
+    jq -r '.params."setup-commands"' <<< "$payload" > /tmp/params-setup-commands.sh
+    chmod +x /tmp/params-setup-commands.sh
+    ARGS+=("--setup-commands=/tmp/params-setup-commands.sh")
+fi
+
+if [ "$(jq -r '.source | has("env")' <<< "$payload")" = 'true' ]; then
+    while read -r key; do
+        value=$(jq -r ".source.env.\"$key\"" <<< "$payload")
+        ARGS+=("--env=$key=$value")
+    done < <(jq -r '.source.env | keys[]' <<< "$payload")
+fi
+
+if [ "$(jq -r '.params | has("env")' <<< "$payload")" = 'true' ]; then
+    while read -r key; do
+        value=$(jq -r ".params.env.\"$key\"" <<< "$payload")
+        ARGS+=("--env=$key=$value")
+    done < <(jq -r '.params.env | keys[]' <<< "$payload")
+fi
+
+if [ "$(jq -r '.params."isolation-machine" // false' <<< "$payload")" = 'true' ]; then
+    :
+elif [ "$(jq -r '.source."isolation-machine" // false' <<< "$payload")" = 'true' ]; then
+    :
+else
+    if grep 'isolation-machine' /usr/bin/autopkgtest-virt-null | grep ,$ >/dev/null; then
+        sed -i "/'isolation-machine',/d" /usr/bin/autopkgtest-virt-null
+    else
+        sed -i "s/'isolation-machine'//" /usr/bin/autopkgtest-virt-null
+    fi
+fi
+
+if autopkgtest "${ARGS[@]}" -- null; then
+    RESULT="$?"
+else
+    RESULT="$?"
+fi
+
+if [ -n "$PASTEBIN" ]; then
+    apt_install pastebinit
+    log=$(cat "$TARGET-complete.log" | pastebinit)
+    echo "full log: $log" >> "$TARGET-summary.log"
+    summary=$(cat "$TARGET-summary.log" | pastebinit)
+    url="$summary"
+fi
+
+if [ -n "$WEBDAV" ]; then
+    apt_install rclone
+    mkdir -p ~/.config/rclone
+    cat > ~/.config/rclone/rclone.conf <<ENDLINE
+[remote]
+type = webdav
+url = $WEBDAV
+vendor = other
+user = $USERNAME
+pass = $(rclone obscure "$PASSWORD")
+ENDLINE
+    args=(-P -L --ignore-times)
+    rclone copy "${args[@]}" "$TARGET-complete.log" remote:"$TARGET"
+    log="$WEBDAV/$TARGET/$TARGET-complete.log"
+    rclone copy "${args[@]}" "$TARGET-summary.log" remote:"$TARGET"
+    summary="$WEBDAV/$TARGET/$TARGET-summary.log"
+    rclone copy "${args[@]}" "$TARGET" remote:"$TARGET"
+    url="$WEBDAV/$TARGET"
+fi
+
+echo "=== $TARGET-summary.log ==="
+cat "$TARGET-summary.log"
+
+digest="sha256:$(cat "$TARGET-complete.log" | sha256sum | awk '{print $1}')"
+
+if [ -n "$PASTEBIN" ] || [ -n "$WEBDAV" ]; then
+    json=$(cat <<ENDLINE
+{
+  "version": {
+    "digest": "$digest",
+    "package": "$SOURCE",
+    "version": "$VERSION",
+    "log": "$log",
+    "summary": "$summary",
+    "url": "$url"
+  },
+  "metadata": [
+    {"name": "${SOURCE}", "value": "${VERSION}"},
+    {"name": "url", "value": "${url}"}
+  ]
+}
+ENDLINE
+)
+else
+    json=$(cat <<ENDLINE
+{
+  "version": {
+    "digest": "$digest",
+    "package": "$SOURCE",
+    "version": "$VERSION"
+  },
+  "metadata": [
+    {"name": "${SOURCE}", "value": "${VERSION}"}
+  ]
+}
+ENDLINE
+)
+fi
+
+jq -n "$json" >&3
+
+case "$RESULT" in
+    (0)
+        echo -e "EXIT STATUS\n\t0    all tests passed"
+        ;;
+    (2)
+        echo -e "EXIT STATUS\n\t2    at least one test was skipped (or at least one flaky test failed)"
+        ;;
+    (4)
+        echo -e "EXIT STATUS\n\t4    at least one test failed"
+        ;;
+    (6)
+        echo -e "EXIT STATUS\n\t6    at least one test failed and at least one test skipped"
+        ;;
+    (8)
+        echo -e "EXIT STATUS\n\t8    no tests in this package, or all non-superficial tests were skipped"
+        ;;
+    (12)
+        echo -e "EXIT STATUS\n\t12   erroneous package"
+        ;;
+    (14)
+        echo -e "EXIT STATUS\n\t14   erroneous package and at least one test skipped"
+        ;;
+    (16)
+        echo -e "EXIT STATUS\n\t16   testbed failure"
+        ;;
+    (20)
+        echo -e "EXIT STATUS\n\t20   other unexpected failures including bad usage"
+        ;;
+    (*)
+        echo -e "EXIT STATUS\n\t$RESULT   unexpected exit status for autopkgtest"
+        ;;
+esac
+
+DONTFAIL=$(jq -r '.params.dont_fail // false' <<< "$payload")
+
+if [ "$(jq -r '.params | has("exit_status")' <<< "$payload")" = 'true' ]; then
+    mapfile -t EXITSTATUS < <(jq -r '.params.exit_status | .[]' <<< "$payload")
+else
+    EXITSTATUS=()
+fi
+
+if [ "$DONTFAIL" = "true" ]; then
+    exit
+fi
+
+if [ -z "${EXITSTATUS[*]}" ]; then
+    exit "$RESULT"
+else
+    for exit_status in "${EXITSTATUS[@]}"; do
+        if [ "${exit_status}" = "$RESULT" ]; then
+            exit
+        fi
+    done
+    exit 1
+fi

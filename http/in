@@ -1,0 +1,83 @@
+#!/bin/bash
+
+set -euo pipefail
+IFS=$'\n\t'
+
+exec 3>&1
+exec 1>&2
+payload="$(cat <&0)"
+
+if [ "$(jq -r '.source.debug // "false"' <<< "$payload")" = "true" ]; then
+    jq -n "$payload"
+    set -x
+fi
+
+if [ "$(jq -r '.source | has("url")' <<< "$payload")" = 'true' ]; then
+    url="$(jq -r .source.url <<< "$payload")"
+else
+    echo 'You need to provide the url.'
+    exit 1
+fi
+
+digest=$(jq -r '.source.digect // "etag"' <<< "$payload")
+download=$(jq -r '.params.download // "false"' <<< "$payload")
+
+case "$0" in
+    ('/opt/resource/check')
+        if curl -sSLI --fail "$url" | grep -q -i ^"$digest"; then
+            digest="sha256:$(curl -sSLI --fail "$url" | grep -i ^"$digest" | sha256sum | awk '{print $1}')"
+        else
+            digest="sha256:$(curl -sSL --fail "$url" | sha256sum | awk '{print $1}')"
+        fi
+        json=$(cat <<ENDLINE
+[
+  {
+    "digest": "${digest}"
+  }
+]
+ENDLINE
+)
+        ;;
+    ('/opt/resource/in')
+        if curl -sSLI --fail "$url" | grep -q -i ^"$digest"; then
+            digest="sha256:$(curl -sSLI --fail "$url" | grep -i ^"$digest" | sha256sum | awk '{print $1}')"
+        else
+            digest="sha256:$(curl -sSL --fail "$url" | sha256sum | awk '{print $1}')"
+        fi
+        json=$(cat <<ENDLINE
+{
+  "version": {
+    "digest": "${digest}"
+  },
+  "metadata": [
+ENDLINE
+)
+        dirty="false"
+        while IFS=$: read -r field value; do
+            [ "$dirty" = "true" ] && json+=","
+            json+=$(cat <<ENDLINE
+    {"name": "$field", "value": "$(echo "$value" | sed 's,\",\\\",g' | sed 's/ //' | tr -d '\r' | tr '\t' ' ')"}
+ENDLINE
+)
+            dirty="true"
+        done < <(curl -sSLI --fail "$url" | tail -n +2 | head -n -1)
+        json+=$(cat <<ENDLINE
+  ]
+}
+ENDLINE
+)
+        if [ "$download" = "true" ]; then
+            cd "$1"
+            curl --progress-bar -SL --fail "$url" > "$(basename "$url")"
+        fi
+        ;;
+    ('/opt/resource/out')
+        json="{}"
+        ;;
+esac
+
+if [ "$(jq -r '.source.debug // "false"' <<< "$payload")" = "true" ]; then
+    echo "$json"
+fi
+
+jq -n "$json" >&3
