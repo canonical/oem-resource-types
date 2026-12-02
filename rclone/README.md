@@ -1,4 +1,4 @@
- [![GitHub: fourdollars/rclone-resource](https://img.shields.io/badge/GitHub-fourdollars%2Frclone%E2%80%90resource-green.svg)](https://github.com/fourdollars/rclone-resource/) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) ![Docker](https://github.com/fourdollars/rclone-resource/workflows/Docker/badge.svg) [![Docker Pulls](https://img.shields.io/docker/pulls/fourdollars/rclone-resource.svg)](https://hub.docker.com/r/fourdollars/rclone-resource/)
+[![GitHub: canonical/oem-resource-types](https://img.shields.io/badge/GitHub-canonical%2Foem%E2%80%90resource%E2%80%90types-darkgreen.svg)](https://github.com/canonical/oem-resource-types) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) [![Container images](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml/badge.svg)](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml)
 # rclone-resource
 [rclone](https://rclone.org/)'s resource
 
@@ -14,19 +14,8 @@ resource_types:
 - name: resource-rclone
   type: registry-image
   source:
-    repository: fourdollars/rclone-resource
-    tag: latest
-```
-
-or
-
-```yaml
-resource_types:
-- name: resource-rclone
-  type: registry-image
-  source:
-    repository: ghcr.io/fourdollars/rclone-resource
-    tag: latest
+    repository: ghcr.io/canonical/oem-resource-types
+    tag: rclone
 ```
 
 ### Resource
@@ -90,8 +79,7 @@ $ rclone copy webdavRemote:First/Path/Second/Folder/file2.txt .
 * files: optional, if not specified, it will copy all files under 'from'.
 * folder: optional
 * args: optional, the arguments list passed to `rclone copy`.
-* get_params:
-  * skip: optional if you don't want the [implicit get step](https://concourse-ci.org/jobs.html#put-step) after the put step to download the same content again in order to save the execution time.
+* no_get: optional (recommended). Set `no_get: true` on the `put` step if you don't want the [implicit get step](https://concourse-ci.org/jobs.html#put-step) after the `put` step to download the same content again. (`get_params: {skip: true}` is also supported for backward compatibility.)
 
 ```yaml
 - put: storage
@@ -103,8 +91,7 @@ $ rclone copy webdavRemote:First/Path/Second/Folder/file2.txt .
       - file1.txt
       - file2.txt
     folder: Second/Folder
-  get_params:
-    skip: true
+  no_get: true
 ```
 ```shell
 # It acts like the following commands.

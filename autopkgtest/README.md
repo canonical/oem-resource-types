@@ -1,8 +1,8 @@
- [![GitHub: fourdollars/autopkgtest-resource](https://img.shields.io/badge/GitHub-fourdollars%2Fautopkgtest%E2%80%90resource-darkgreen.svg)](https://github.com/fourdollars/autopkgtest-resource/) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) ![Docker](https://github.com/fourdollars/autopkgtest-resource/workflows/Docker/badge.svg) [![Docker Pulls](https://img.shields.io/docker/pulls/fourdollars/autopkgtest-resource.svg)](https://hub.docker.com/r/fourdollars/autopkgtest-resource/)
+[![GitHub: canonical/oem-resource-types](https://img.shields.io/badge/GitHub-canonical%2Foem%E2%80%90resource%E2%80%90types-darkgreen.svg)](https://github.com/canonical/oem-resource-types) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) [![Container images](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml/badge.svg)](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml)
 # autopkgtest-resource
 [concourse-ci](https://concourse-ci.org/)'s autopkgtest-resource
 
-autopkgtest against ubuntu:latest and ubuntu:{noble,jammy,focal} so far.
+autopkgtest against `ubuntu:latest` (tag `autopkgtest`) and `ubuntu:{resolute,noble,jammy,focal}` (tags `autopkgtest-{resolute,noble,jammy,focal}`).
 
 ## Config
 
@@ -13,19 +13,8 @@ resource_types:
 - name: resource-autopkgtest
   type: registry-image
   source:
-    repository: fourdollars/autopkgtest-resource
-    tag: latest
-```
-
-or
-
-```yaml
-resource_types:
-- name: resource-autopkgtest
-  type: registry-image
-  source:
-    repository: ghcr.io/fourdollars/autopkgtest-resource
-    tag: latest
+    repository: ghcr.io/canonical/oem-resource-types
+    tag: autopkgtest
 ```
 
 ### Resource
@@ -78,7 +67,7 @@ resources:
 * path: **Required**. Specify a path to run autopkgtest.
 * debian: Optional. Specify an external Debian packaging folder.
 * args: Optional. '--apt-upgrade' and '--quiet' by default.
-* get_params: skip: Optional. Disabled by default. It won't download the log when it is enabled.
+* no_get: Optional (recommended). Set `no_get: true` on the `put` step to skip the implicit `get` step and avoid downloading logs. (`get_params: {skip: true}` is also supported for backward compatibility.)
 * get_params: max_depth: Optional. It will use '--max-depth=2' by default of `rclone copy` on WebDAV when it downloads the log.
 * setup-commands: Optional. Setup commands for autopkgtest.
 * env: Optional. Set --env=VAR=value for autopkgtest.
@@ -98,8 +87,7 @@ resources:
       apt-get -q -q -y install software-properties-common
       add-apt-repository -sy ppa:fourdollars/energy-tools
     dont_fail: true
-  get_params:
-    skip: true
+  no_get: true
 ```
 
 ```yaml
@@ -116,8 +104,7 @@ resources:
     exit_status:
       - 0
       - 2
-  get_params:
-    skip: true
+  no_get: true
 ```
 
 ## Example
@@ -138,8 +125,8 @@ resource_types:
 - name: resource-autopkgtest
   type: registry-image
   source:
-     repository: fourdollars/autopkgtest-resource
-     tag: latest
+     repository: ghcr.io/canonical/oem-resource-types
+     tag: autopkgtest
 
 resources:
 - name: libchewing

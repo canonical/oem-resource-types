@@ -1,4 +1,4 @@
- [![GitHub: fourdollars/dput-ppa-resource](https://img.shields.io/badge/GitHub-fourdollars%2Fdput%E2%80%90ppa%E2%80%90resource-lightgray.svg)](https://github.com/fourdollars/dput-ppa-resource/) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) ![Docker](https://github.com/fourdollars/dput-ppa-resource/workflows/Docker/badge.svg) [![Docker Pulls](https://img.shields.io/docker/pulls/fourdollars/dput-ppa-resource.svg)](https://hub.docker.com/r/fourdollars/dput-ppa-resource/)
+[![GitHub: canonical/oem-resource-types](https://img.shields.io/badge/GitHub-canonical%2Foem%E2%80%90resource%E2%80%90types-darkgreen.svg)](https://github.com/canonical/oem-resource-types) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) [![Container images](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml/badge.svg)](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml)
 # dput-ppa-resource
 [concourse-ci](https://concourse-ci.org/)'s dput-ppa-resource
 
@@ -13,19 +13,8 @@ resource_types:
 - name: resource-dput-ppa
   type: registry-image
   source:
-    repository: fourdollars/dput-ppa-resource
-    tag: latest
-```
-
-or
-
-```yaml
-resource_types:
-- name: resource-dput-ppa
-  type: registry-image
-  source:
-    repository: ghcr.io/fourdollars/dput-ppa-resource
-    tag: latest
+    repository: ghcr.io/canonical/oem-resource-types
+    tag: dput-ppa
 ```
 
 ### Resource

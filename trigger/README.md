@@ -1,9 +1,9 @@
- [![GitHub: fourdollars/trigger-resource](https://img.shields.io/badge/GitHub-fourdollars%2Ftrigger%E2%80%90resource-darkgreen.svg)](https://github.com/fourdollars/trigger-resource/) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) ![Docker](https://github.com/fourdollars/trigger-resource/workflows/Docker/badge.svg) [![Docker Pulls](https://img.shields.io/docker/pulls/fourdollars/trigger-resource.svg)](https://hub.docker.com/r/fourdollars/trigger-resource/)
+[![GitHub: canonical/oem-resource-types](https://img.shields.io/badge/GitHub-canonical%2Foem%E2%80%90resource%E2%80%90types-darkgreen.svg)](https://github.com/canonical/oem-resource-types) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) [![Container images](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml/badge.svg)](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml)
 # trigger-resource
 [concourse-ci](https://concourse-ci.org/)'s trigger-resource to generate random digest everytime when it checks or puts.
 
-![trigger-all-jobs](https://github.com/fourdollars/trigger-resource/blob/main/diagram.png?raw=true)
-![chain-jobs](https://github.com/fourdollars/trigger-resource/blob/main/chain-jobs.png?raw=true)
+![trigger-all-jobs](diagram.png)
+![chain-jobs](chain-jobs.png)
 
 ## Config 
 
@@ -15,20 +15,8 @@ resource_types:
   type: registry-image
   check_every: never
   source:
-    repository: fourdollars/trigger-resource
-    tag: latest
-```
-
-or
-
-```yaml
-resource_types:
-- name: trigger
-  type: registry-image
-  check_every: never
-  source:
-    repository: ghcr.io/fourdollars/trigger-resource
-    tag: latest
+    repository: ghcr.io/canonical/oem-resource-types
+    tag: trigger
 ```
 
 ### Resource
@@ -59,7 +47,7 @@ resources:
 
 ### Example
 
-![trigger-all-jobs](https://github.com/fourdollars/trigger-resource/blob/main/diagram.png?raw=true)
+![trigger-all-jobs](diagram.png)
 
 ```yaml
 jobs:
@@ -122,7 +110,7 @@ jobs:
           echo "Job 3"
 ```
 
-![chain-jobs](https://github.com/fourdollars/trigger-resource/blob/main/chain-jobs.png?raw=true)
+![chain-jobs](chain-jobs.png)
 
 ```yaml
 jobs:

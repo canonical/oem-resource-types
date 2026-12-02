@@ -1,4 +1,4 @@
- [![GitHub: fourdollars/webdav-resource](https://img.shields.io/badge/GitHub-fourdollars%2Fwebdav%E2%80%90resource-green.svg)](https://github.com/fourdollars/webdav-resource/) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) ![Docker](https://github.com/fourdollars/webdav-resource/workflows/Docker/badge.svg) [![Docker Pulls](https://img.shields.io/docker/pulls/fourdollars/webdav-resource.svg)](https://hub.docker.com/r/fourdollars/webdav-resource/)
+[![GitHub: canonical/oem-resource-types](https://img.shields.io/badge/GitHub-canonical%2Foem%E2%80%90resource%E2%80%90types-darkgreen.svg)](https://github.com/canonical/oem-resource-types) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) [![Container images](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml/badge.svg)](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml)
 # webdav-resource
 [concourse-ci](https://concourse-ci.org/)'s webdav-resource
 
@@ -13,19 +13,8 @@ resource_types:
 - name: resource-webdav
   type: registry-image
   source:
-    repository: fourdollars/webdav-resource
-    tag: latest
-```
-
-or
-
-```yaml
-resource_types:
-- name: resource-webdav
-  type: registry-image
-  source:
-    repository: ghcr.io/fourdollars/webdav-resource
-    tag: latest
+    repository: ghcr.io/canonical/oem-resource-types
+    tag: webdav
 ```
 
 ### Resource
@@ -79,7 +68,7 @@ $ echo "mget file1.txt file2.txt" | cadaver http://domain.name.or.ip:8080/Primar
 * files: optional
 * overwrite: optional
 * path: optional
-* skip: optional if you don't want the [implicit get step](https://concourse-ci.org/jobs.html#put-step) after the put step to download the same content again in order to save the execution time.
+* no_get: optional (recommended). Set `no_get: true` on the `put` step if you don't want the [implicit get step](https://concourse-ci.org/jobs.html#put-step) after the `put` step to download the same content again. (`get_params: {skip: true}` is also supported for backward compatibility.)
 
 ```yaml
 - put: storage
@@ -90,8 +79,7 @@ $ echo "mget file1.txt file2.txt" | cadaver http://domain.name.or.ip:8080/Primar
       - file2.txt
     overwrite: false
     path: SecondaryDirectory
-  get_params:
-    skip: true
+  no_get: true
 ```
 ```shell
 # It acts like the following commands.

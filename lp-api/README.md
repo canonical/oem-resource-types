@@ -1,4 +1,4 @@
- [![GitHub: fourdollars/lp-api-resource](https://img.shields.io/badge/GitHub-fourdollars%2Flp%E2%80%90api%E2%80%90resource-darkgreen.svg)](https://github.com/fourdollars/lp-api-resource/) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) ![Docker](https://github.com/fourdollars/lp-api-resource/workflows/Docker/badge.svg) [![Docker Pulls](https://img.shields.io/docker/pulls/fourdollars/lp-api-resource.svg)](https://hub.docker.com/r/fourdollars/lp-api-resource/)
+[![GitHub: canonical/oem-resource-types](https://img.shields.io/badge/GitHub-canonical%2Foem%E2%80%90resource%E2%80%90types-darkgreen.svg)](https://github.com/canonical/oem-resource-types) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT) [![Bash](https://img.shields.io/badge/Language-Bash-red.svg)](https://www.gnu.org/software/bash/) [![Container images](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml/badge.svg)](https://github.com/canonical/oem-resource-types/actions/workflows/container.yml)
 # lp-api-resource
 [concourse-ci](https://concourse-ci.org/)'s lp-api-resource to interact with https://api.launchpad.net/ by using https://github.com/fourdollars/lp-api.
 
@@ -11,21 +11,8 @@ resource_types:
 - name: lp-api
   type: registry-image
   source:
-    repository: fourdollars/lp-api-resource
-  defaults:
-    oauth_consumer_key: test
-    oauth_token: csjrGznX4Jq59CB8941N
-    oauth_token_secret: wxDNqsCLxzrmhb2K27FRGjc7hdp3zQk0b4N8cnfRzVHnJfCFlHgkGHxDk5qMPTSdQFSsllS4dwGBD18Q
-```
-
-or
-
-```yaml
-resource_types:
-- name: lp-api
-  type: registry-image
-  source:
-    repository: ghcr.io/fourdollars/lp-api-resource
+    repository: ghcr.io/canonical/oem-resource-types
+    tag: lp-api
   defaults:
     oauth_consumer_key: test
     oauth_token: csjrGznX4Jq59CB8941N
@@ -154,7 +141,8 @@ jobs:
       image_resource:
         type: registry-image
         source:
-          repository: fourdollars/lp-api-resource
+          repository: ghcr.io/canonical/oem-resource-types
+          tag: lp-api
       outputs:
         - name: comment
       run:
@@ -207,7 +195,8 @@ jobs:
       image_resource:
         type: registry-image
         source:
-          repository: fourdollars/lp-api-resource
+          repository: ghcr.io/canonical/oem-resource-types
+          tag: lp-api
       outputs:
         - name: comment
       run:
