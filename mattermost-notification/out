@@ -32,44 +32,37 @@ case "$0" in
         ;;
     (/opt/resource/out)
         cd "$1"
-        message=
+        raw_message=""
         if [ "$(jq -r '.params | has("message")' <<< "$payload")" = 'true' ]; then
-            message="$(jq -r .params.message <<< "$payload")"
+            raw_message="$(jq -r .params.message <<< "$payload")"
         elif [ "$(jq -r '.params | has("path")' <<< "$payload")" = 'true' ]; then
             path="$(jq -r .params.path <<< "$payload")"
+            raw_message="$(cat "$path"/message.log)"
+            if [ -n "$raw_message" ] && { [ "$badge" = 'true' ] || [ "$link" = 'true' ]; }; then
+                raw_message+=$'\n'
+            fi
         else
             echo "You need to provide the message or the path to read the message.log."
             exit 1
         fi
-        json='{"version":{"webhook":"'"$(dirname "$webhook")"'","sha1":"'"$sha1"'"},"metadata":[{"name":"message","value":"'
-        if [ -n "$message" ]; then
-            message="${message//\\/\\\\}"
-            message="${message//\"/\\\"}"
-            json+="${message}"
-        elif [ -n "$path" ]; then
-            if [ "$badge" = 'true' ] || [ "$link" = 'true' ]; then
-                message="$(cat "$path"/message.log)
-"
-            else
-                message="$(cat "$path"/message.log)"
-            fi
-            message="${message//\\/\\\\}"
-            message="${message//\"/\\\"}"
-            json+="${message}"
+        json="$(jq -cn --arg webhook "$(dirname "$webhook")" --arg sha1 "$sha1" --arg msg "$raw_message" '{version:{webhook:$webhook,sha1:$sha1},metadata:[{name:"message",value:$msg}]}')"
+        QUERY=""
+        if [ -n "${BUILD_PIPELINE_INSTANCE_VARS:-}" ] && [ "${BUILD_PIPELINE_INSTANCE_VARS}" != "null" ] && [ "${BUILD_PIPELINE_INSTANCE_VARS}" != "{}" ]; then
+            QUERY="?$(jq -r 'to_entries | sort_by(.key) | map("vars." + (.key | @uri) + "=" + (.value | tojson | @uri)) | join("&")' <<< "$BUILD_PIPELINE_INSTANCE_VARS")"
         fi
-        json+='"}]}'
         if [ "$badge" = 'true' ]; then
-            BADGE=" ![badge]($ATC_EXTERNAL_URL/api/v1/teams/$BUILD_TEAM_NAME/pipelines/$BUILD_PIPELINE_NAME/jobs/$BUILD_JOB_NAME/badge)"
+            BADGE=" ![badge]($ATC_EXTERNAL_URL/api/v1/teams/$BUILD_TEAM_NAME/pipelines/$BUILD_PIPELINE_NAME/jobs/$BUILD_JOB_NAME/badge${QUERY})"
         else
             BADGE=''
         fi
         if [ "$link" = 'true' ]; then
-            LINK=" [[log]]($ATC_EXTERNAL_URL/teams/$BUILD_TEAM_NAME/pipelines/$BUILD_PIPELINE_NAME/jobs/$BUILD_JOB_NAME/builds/$BUILD_NAME)"
+            LINK=" [[log]]($ATC_EXTERNAL_URL/teams/$BUILD_TEAM_NAME/pipelines/$BUILD_PIPELINE_NAME/jobs/$BUILD_JOB_NAME/builds/$BUILD_NAME${QUERY})"
         else
             LINK=''
         fi
-        if [ -n "$message" ]; then
-            curl -i -X POST --data-urlencode 'payload={"text": "'"$message$LINK$BADGE"'"}' "$webhook"
+        if [ -n "$raw_message" ]; then
+            payload_json="$(jq -cn --arg text "${raw_message}${LINK}${BADGE}" '{text:$text}')"
+            curl -i -X POST --data-urlencode "payload=${payload_json}" "$webhook"
         fi
         ;;
     (*)
@@ -77,4 +70,4 @@ case "$0" in
         ;;
 esac
 
-jq -n "$json" >&3
+jq -c . <<< "$json" >&3
