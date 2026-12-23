@@ -18,7 +18,9 @@ on:
           - jira
           - launchpad-bug
           - lp-api
+          - lp-livefs
           - mattermost-notification
+          - oem-build-workflow
           - rclone
           - samba
           - trigger
@@ -111,18 +113,22 @@ jobs:
 
           items='[]'
           for res in "${selected[@]}"; do
+            case "$res" in
+              lp-livefs|oem-build-workflow) license="LGPL-3.0-only" ;;
+              *) license="MIT" ;;
+            esac
             if [ "$res" = "autopkgtest" ]; then
               for series in latest resolute noble jammy focal; do
                 tag="autopkgtest"
                 if [ "$series" != "latest" ]; then
                   tag="autopkgtest-${series}"
                 fi
-                items=$(jq -c --arg r "$res" --arg t "$tag" --arg b "TAG=${series}" \
-                  '. + [{resource: $r, tag: $t, build_arg: $b}]' <<< "$items")
+                items=$(jq -c --arg r "$res" --arg t "$tag" --arg b "TAG=${series}" --arg l "$license" \
+                  '. + [{resource: $r, tag: $t, build_arg: $b, license: $l}]' <<< "$items")
               done
             else
-              items=$(jq -c --arg r "$res" --arg t "$res" \
-                '. + [{resource: $r, tag: $t, build_arg: ""}]' <<< "$items")
+              items=$(jq -c --arg r "$res" --arg t "$res" --arg l "$license" \
+                '. + [{resource: $r, tag: $t, build_arg: "", license: $l}]' <<< "$items")
             fi
           done
 
@@ -151,7 +157,15 @@ jobs:
           set -euo pipefail
           res="${{ matrix.item.resource }}"
           for f in check in out; do
-            bash -n "$res/$f"
+            read -r shebang < "$res/$f"
+            case "$shebang" in
+              '#!'*python*)
+                python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$res/$f"
+                ;;
+              *)
+                bash -n "$res/$f"
+                ;;
+            esac
           done
           shopt -s nullglob
           for py in "$res"/*.py; do
@@ -171,13 +185,15 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=${{ matrix.item.license }}
 
       - name: Smoke test image
         run: |
           set -euo pipefail
           res="${{ matrix.item.resource }}"
           img="${{ env.IMAGE }}:${{ matrix.item.tag }}"
+          mods=""
+          files=""
           case "$res" in
             autopkgtest)             bins="jq autopkgtest dpkg-source" ;;
             deb-versions)            bins="jq apt-cache ubuntu-distro-info" ;;
@@ -187,19 +203,27 @@ jobs:
             jira)                    bins="jq curl" ;;
             launchpad-bug)           bins="jq lp-api parallel" ;;
             lp-api)                  bins="jq lp-api" ;;
+            lp-livefs)               bins="python3"; mods="requests requests_oauthlib launchpadlib lputils"; files="/usr/share/common-licenses/LGPL-3" ;;
             mattermost-notification) bins="jq curl" ;;
+            oem-build-workflow)      bins="python3 rclone"; mods="requests"; files="/usr/share/common-licenses/LGPL-3" ;;
             rclone)                  bins="jq rclone" ;;
             samba)                   bins="jq smbclient" ;;
             trigger)                 bins="jq uuidgen" ;;
             webdav)                  bins="jq cadaver" ;;
             *)                       bins="jq" ;;
           esac
-          docker run --rm --entrypoint /bin/bash "$img" -ec "
+          docker run --rm -e PYTHONPATH=/opt/resource --entrypoint /bin/bash "$img" -ec "
             for f in /opt/resource/check /opt/resource/in /opt/resource/out; do
               test -x \"\$f\"
             done
             for b in $bins; do
               command -v \"\$b\" >/dev/null
+            done
+            for m in $mods; do
+              python3 -c \"import \$m\"
+            done
+            for l in $files; do
+              test -s \"\$l\"
             done
           "
 

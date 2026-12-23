@@ -1,0 +1,167 @@
+#!/usr/bin/python3
+# Copyright (C) 2026  Canonical Ltd.
+# Author: Yao Wei <yao.wei@canonical.com>
+#
+# This program is free software: you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License version 3, as published by
+# the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranties of MERCHANTABILITY,
+# SATISFACTORY QUALITY, or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+"""
+Download build artifacts from Swift object storage.
+
+Downloads all files from the specified project and run number.
+Swift is the source of truth for built artifacts.
+"""
+
+import sys
+import json
+import os
+import subprocess
+import re
+
+payload = json.load(sys.stdin)
+output = sys.argv[1]
+
+src = payload["source"]
+params = payload.get("params", {})
+ver = payload.get("version", {})
+
+project = src.get("project")
+bucket = src.get("bucket", "github-artifacts")
+remote_name = src.get("remote_name", "oem-archive")
+swift_username = src.get("swift_username")
+swift_password = src.get("swift_password")
+swift_auth_url = src.get("swift_auth_url")
+swift_region = src.get("swift_region", "")
+swift_tenant = src.get("swift_tenant", "")
+swift_tenant_domain = src.get("swift_tenant_domain", "")
+swift_tenant_id = src.get("swift_tenant_id", "")
+swift_domain = src.get("swift_domain", "")
+swift_storage_url = src.get("swift_storage_url", "")
+
+run_number = ver.get("ref")
+file_filter = params.get("file_filter", "")
+download = params.get("download", False)
+
+if not all([project, swift_username, swift_password, swift_auth_url, run_number]):
+    print("Error: Missing required parameters", file=sys.stderr)
+    sys.exit(1)
+
+# Configure rclone
+config_args = [
+    "rclone", "config", "create",
+    remote_name,
+    "swift",
+    "user", swift_username,
+    "key", swift_password,
+    "auth", swift_auth_url,
+]
+
+# OS_REGION_NAME
+if swift_region:
+    config_args.extend(["region", swift_region])
+
+# OS_USER_DOMAIN_NAME
+if swift_domain:
+    config_args.extend(["domain", swift_domain])
+
+# OS_PROJECT_NAME or OS_TENANT_NAME
+if swift_tenant:
+    config_args.extend(["tenant", swift_tenant])
+
+# OS_PROJECT_DOMAIN_NAME
+if swift_tenant_domain:
+    config_args.extend(["tenant-domain", swift_tenant_domain])
+
+# OS_TENANT_ID
+if swift_tenant_id:
+    config_args.extend(["tenant-id", swift_tenant_id])
+
+# OS_STORAGE_URL
+if swift_storage_url:
+    config_args.extend(["storage-url", swift_storage_url])
+
+try:
+    subprocess.run(config_args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+except subprocess.CalledProcessError:
+    pass  # Config might already exist
+
+os.makedirs(output, exist_ok=True)
+
+# Construct Swift path
+swift_path = f"{bucket}/{project}/{run_number}"
+
+print(f"Resource path: {swift_path}", file=sys.stderr)
+
+# Only download files if explicitly requested
+if download:
+    print("Downloading files (download=true)", file=sys.stderr)
+    # List files in the path
+    try:
+        result = subprocess.run(
+            ["rclone", "lsf", "--recursive", f"{remote_name}:{swift_path}"],
+            check=True,
+            capture_output=True,
+            text=True
+        )
+        files = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    except subprocess.CalledProcessError as e:
+        print(f"Error listing files: {e}", file=sys.stderr)
+        files = []
+
+    # Apply file filter if specified
+    if file_filter:
+        pattern = re.compile(file_filter)
+        files = [f for f in files if pattern.search(f)]
+
+    print(f"Found {len(files)} file(s) to download", file=sys.stderr)
+
+    # Download files
+    downloaded = []
+    for file_path in files:
+        full_path = f"{swift_path}/{file_path}"
+        dest_file = os.path.join(output, os.path.basename(file_path))
+        
+        try:
+            subprocess.run(
+                ["rclone", "copy", f"{remote_name}:{full_path}", output],
+                check=True
+            )
+            downloaded.append(os.path.basename(file_path))
+            print(f"  Downloaded: {os.path.basename(file_path)}", file=sys.stderr)
+        except subprocess.CalledProcessError as e:
+            print(f"  Error downloading {file_path}: {e}", file=sys.stderr)
+else:
+    print("Skipping file download (default behavior)", file=sys.stderr)
+    downloaded = []
+
+# Write metadata
+with open(os.path.join(output, "run_number"), "w") as f:
+    f.write(run_number)
+
+with open(os.path.join(output, "project"), "w") as f:
+    f.write(project)
+
+with open(os.path.join(output, "files.txt"), "w") as f:
+    f.write("\n".join(downloaded))
+
+result = {
+    "version": {"ref": run_number},
+    "metadata": [
+        {"name": "project", "value": project},
+        {"name": "run_number", "value": run_number},
+        {"name": "files", "value": str(len(downloaded))},
+        {"name": "path", "value": swift_path},
+    ],
+}
+
+json.dump(result, sys.stdout)
+print()

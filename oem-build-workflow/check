@@ -1,0 +1,155 @@
+#!/usr/bin/python3
+# Copyright (C) 2026  Canonical Ltd.
+# Author: Yao Wei <yao.wei@canonical.com>
+#
+# This program is free software: you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License version 3, as published by
+# the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranties of MERCHANTABILITY,
+# SATISFACTORY QUALITY, or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+"""
+Check for new build artifacts in Swift object storage.
+
+Returns list of build numbers (run numbers) that have artifacts available.
+This is the source of truth for available builds.
+"""
+
+import sys
+import json
+import subprocess
+
+payload = json.load(sys.stdin)
+
+cur_version = 0
+src = payload["source"]
+ver = payload.get("version")
+if ver is not None:
+    cur_version = int(ver["ref"])
+
+project = src.get("project")
+bucket = src.get("bucket", "github-artifacts")
+remote_name = src.get("remote_name", "oem-archive")
+swift_username = src.get("swift_username")
+swift_password = src.get("swift_password")
+swift_auth_url = src.get("swift_auth_url")
+swift_region = src.get("swift_region", "")
+swift_tenant = src.get("swift_tenant", "")
+swift_tenant_domain = src.get("swift_tenant_domain", "")
+swift_tenant_id = src.get("swift_tenant_id", "")
+swift_domain = src.get("swift_domain", "")
+swift_storage_url = src.get("swift_storage_url", "")
+
+if not all([project, swift_username, swift_password, swift_auth_url]):
+    print("Error: Missing required Swift source parameters", file=sys.stderr)
+    sys.exit(1)
+
+# Configure rclone
+config_args = [
+    "rclone", "config", "create",
+    remote_name,
+    "swift",
+    "user", swift_username,
+    "key", swift_password,
+    "auth", swift_auth_url,
+]
+
+# OS_REGION_NAME
+if swift_region:
+    config_args.extend(["region", swift_region])
+
+# OS_USER_DOMAIN_NAME
+if swift_domain:
+    config_args.extend(["domain", swift_domain])
+
+# OS_PROJECT_NAME or OS_TENANT_NAME
+if swift_tenant:
+    config_args.extend(["tenant", swift_tenant])
+
+# OS_PROJECT_DOMAIN_NAME
+if swift_tenant_domain:
+    config_args.extend(["tenant-domain", swift_tenant_domain])
+
+# OS_TENANT_ID
+if swift_tenant_id:
+    config_args.extend(["tenant-id", swift_tenant_id])
+
+# OS_STORAGE_URL
+if swift_storage_url:
+    config_args.extend(["storage-url", swift_storage_url])
+
+try:
+    subprocess.run(config_args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+except subprocess.CalledProcessError:
+    pass  # Config might already exist
+
+# List directories (run numbers) in Swift
+path = f"{bucket}/{project}"
+
+try:
+    result = subprocess.run(
+        ["rclone", "lsf", "--dirs-only", f"{remote_name}:{path}"],
+        check=True,
+        capture_output=True,
+        text=True
+    )
+    dirs = [line.strip().rstrip('/') for line in result.stdout.splitlines() if line.strip()]
+except subprocess.CalledProcessError as e:
+    print(f"Error listing Swift directories: {e}", file=sys.stderr)
+    dirs = []
+
+# Read the 'latest' pointer, which the upload action writes only after a
+# run's artifacts have finished uploading. In Swift object storage a run
+# directory becomes visible as soon as its first object lands, so any run
+# number greater than 'latest' may still be uploading. Treat 'latest' as an
+# upper bound to avoid triggering downstream jobs on partial artifacts.
+latest_version = None
+try:
+    result = subprocess.run(
+        ["rclone", "cat", f"{remote_name}:{path}/latest"],
+        check=True,
+        capture_output=True,
+        text=True
+    )
+    latest_str = result.stdout.strip()
+    if latest_str:
+        latest_version = int(latest_str)
+except (subprocess.CalledProcessError, ValueError):
+    latest_version = None
+
+# Filter and sort run numbers
+run_numbers = []
+for d in dirs:
+    try:
+        run_num = int(d)
+    except ValueError:
+        continue
+    if run_num < cur_version:
+        continue
+    # Ignore runs newer than the completed 'latest' marker (still uploading)
+    if latest_version is not None and run_num > latest_version:
+        print(
+            f"Ignoring run {run_num}: newer than completed 'latest' "
+            f"({latest_version}); upload likely still in progress",
+            file=sys.stderr,
+        )
+        continue
+    run_numbers.append(run_num)
+
+run_numbers.sort()
+
+# Format as Concourse versions
+versions = [{"ref": str(num)} for num in run_numbers]
+
+if cur_version == 0:
+    # Return only the latest version on first check
+    versions = versions[-1:] if versions else []
+
+json.dump(versions, sys.stdout)
+print()
