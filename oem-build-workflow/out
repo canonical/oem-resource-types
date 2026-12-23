@@ -1,0 +1,390 @@
+#!/usr/bin/python3
+# Copyright (C) 2026  Canonical Ltd.
+# Author: Yao Wei <yao.wei@canonical.com>
+#
+# This program is free software: you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License version 3, as published by
+# the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranties of MERCHANTABILITY,
+# SATISFACTORY QUALITY, or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+"""
+Trigger a GitHub Actions workflow_dispatch event to start a build.
+
+This only triggers the build. The artifacts will be checked and downloaded
+from Swift storage by the check and in scripts.
+"""
+
+import sys
+import json
+import math
+import re
+import time
+import os
+import uuid
+import subprocess
+import requests
+
+# Units accepted by Go's time.ParseDuration, mapped to seconds.
+_DURATION_UNITS = {
+    "ns": 1e-9,
+    "us": 1e-6,
+    "µs": 1e-6,  # U+00B5 (micro sign)
+    "μs": 1e-6,  # U+03BC (Greek small letter mu)
+    "ms": 1e-3,
+    "s": 1.0,
+    "m": 60.0,
+    "h": 3600.0,
+}
+
+_DURATION_RE = re.compile(r"([0-9]*\.?[0-9]+)(ns|us|µs|μs|ms|s|m|h)")
+
+
+def parse_duration(value):
+    """Parse a Go time.ParseDuration string into a number of seconds.
+
+    Accepts a possibly signed sequence of decimal numbers, each with an
+    optional fraction and a unit suffix, such as "300ms", "-1.5h" or
+    "2h45m". Valid units are "ns", "us" (or "µs"), "ms", "s", "m", "h".
+
+    Plain integers/floats (or numeric strings without a unit) are treated
+    as a number of seconds for backwards compatibility.
+
+    Returns the duration as a float number of seconds.
+    Raises ValueError if the string is not a valid duration.
+    """
+    if isinstance(value, (int, float)):
+        return float(value)
+
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid duration: {value!r}")
+
+    s = value.strip()
+    if not s:
+        raise ValueError("Invalid duration: empty string")
+
+    # Backwards compatibility: bare number means seconds.
+    try:
+        return float(s)
+    except ValueError:
+        pass
+
+    sign = 1.0
+    body = s
+    if body[0] in "+-":
+        if body[0] == "-":
+            sign = -1.0
+        body = body[1:]
+
+    if body == "0":
+        return 0.0
+
+    total = 0.0
+    pos = 0
+    matched = False
+    for match in _DURATION_RE.finditer(body):
+        if match.start() != pos:
+            raise ValueError(f"Invalid duration: {value!r}")
+        number, unit = match.groups()
+        total += float(number) * _DURATION_UNITS[unit]
+        pos = match.end()
+        matched = True
+
+    if not matched or pos != len(body):
+        raise ValueError(f"Invalid duration: {value!r}")
+
+    return sign * total
+
+
+payload = json.load(sys.stdin)
+
+src = payload["source"]
+params = payload.get("params", {})
+
+# Concourse passes the destination directory as the first argument for 'out'
+# This is the working directory where resource files are located
+if len(sys.argv) > 1:
+    work_dir = sys.argv[1]
+else:
+    work_dir = os.getcwd()
+
+repository = src.get("github_repository")
+workflow = src.get("github_workflow")
+ref = src.get("github_ref", "main")
+token = src.get("github_token")
+
+# Timeout accepts Go's time.ParseDuration format (e.g. "1h", "90m", "1h30m")
+# as used by Concourse CI, or a bare number of seconds. Default 1 hour.
+timeout_raw = src.get("timeout", 3600)
+try:
+    timeout = parse_duration(timeout_raw)
+except ValueError as e:
+    print(f"Error: Invalid timeout value: {e}", file=sys.stderr)
+    sys.exit(1)
+if not math.isfinite(timeout) or timeout <= 0:
+    print(f"Error: Invalid timeout value: must be a positive finite number, got {timeout_raw!r}", file=sys.stderr)
+    sys.exit(1)
+
+poll_interval = src.get("poll_interval", 30)  # Poll every 30 seconds
+
+# Swift configuration for reading run_number metadata
+project = src.get("project")
+bucket = src.get("bucket", "github-artifacts")
+remote_name = src.get("remote_name", "oem-archive")
+swift_username = src.get("swift_username")
+swift_password = src.get("swift_password")
+swift_auth_url = src.get("swift_auth_url")
+swift_region = src.get("swift_region", "")
+swift_tenant = src.get("swift_tenant", "")
+swift_tenant_domain = src.get("swift_tenant_domain", "")
+swift_tenant_id = src.get("swift_tenant_id", "")
+swift_domain = src.get("swift_domain", "")
+swift_storage_url = src.get("swift_storage_url", "")
+
+# Get inputs from params
+inputs = params.get("inputs", {})
+
+# Process inputs that reference files (values starting with '<')
+processed_inputs = {}
+
+for key, value in inputs.items():
+    if isinstance(value, str) and value.startswith('<'):
+        # File reference: read content from file
+        file_path_rel = value[1:]  # Remove '<' prefix
+        
+        # Security check: prevent path traversal attempts
+        if '..' in file_path_rel or file_path_rel.startswith('/'):
+            print(f"Error: Invalid file path for input '{key}' (no .. or absolute paths): {file_path_rel}", file=sys.stderr)
+            sys.exit(1)
+        
+        # Build full path relative to work directory
+        file_path = os.path.join(work_dir, file_path_rel)
+        
+        # Verify the resolved path is within work directory
+        abs_file_path = os.path.abspath(file_path)
+        abs_work_dir = os.path.abspath(work_dir)
+        if not abs_file_path.startswith(abs_work_dir + os.sep) and abs_file_path != abs_work_dir:
+            print(f"Error: File path for input '{key}' must be within working directory: {file_path_rel}", file=sys.stderr)
+            sys.exit(1)
+        
+        # Read file content
+        try:
+            with open(file_path, 'r') as f:
+                file_content = f.read().strip()
+            processed_inputs[key] = file_content
+            print(f"Loaded input '{key}' from file: {file_path_rel}", file=sys.stderr)
+        except FileNotFoundError:
+            print(f"Error: File not found for input '{key}': {file_path_rel}", file=sys.stderr)
+            sys.exit(1)
+        except Exception as e:
+            print(f"Error reading file for input '{key}': {file_path_rel} - {e}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        # Literal value
+        processed_inputs[key] = value
+
+inputs = processed_inputs
+
+# Generate a unique trigger ID to identify this specific workflow run
+# This helps us find the exact run we triggered among multiple concurrent runs
+trigger_id = str(uuid.uuid4())
+inputs['_trigger_id'] = trigger_id
+print(f"Generated trigger ID: {trigger_id}", file=sys.stderr)
+
+if not all([repository, workflow, token]):
+    print("Error: Missing required GitHub source parameters", file=sys.stderr)
+    sys.exit(1)
+
+url = f"https://api.github.com/repos/{repository}/actions/workflows/{workflow}/dispatches"
+headers = {
+    "Accept": "application/vnd.github+json",
+    "Authorization": f"Bearer {token}",
+    "X-GitHub-Api-Version": "2022-11-28",
+}
+dispatch_payload = {
+    "ref": ref,
+    "inputs": inputs,
+}
+
+print(f"Triggering workflow: {workflow}", file=sys.stderr)
+print(f"  Repository: {repository}", file=sys.stderr)
+print(f"  Reference: {ref}", file=sys.stderr)
+print(f"  Inputs: {json.dumps(inputs, indent=2)}", file=sys.stderr)
+
+trigger_time = time.time()
+
+try:
+    response = requests.post(url, headers=headers, json=dispatch_payload, timeout=30)
+    response.raise_for_status()
+    print("Workflow dispatch triggered successfully!", file=sys.stderr)
+except requests.exceptions.RequestException as e:
+    print(f"Error triggering workflow: {e}", file=sys.stderr)
+    if hasattr(e, 'response') and e.response is not None:
+        print(f"Response: {e.response.text}", file=sys.stderr)
+    sys.exit(1)
+
+# Wait for the workflow run to appear and complete
+print(f"Waiting for workflow run to complete (timeout: {timeout}s)...", file=sys.stderr)
+
+workflow_run_id = None
+workflow_run_url = None
+workflow_run_status = None
+workflow_run_conclusion = None
+
+# First, wait a few seconds for the run to be created
+time.sleep(5)
+
+start_time = time.time()
+while True:
+    elapsed = time.time() - start_time
+    if elapsed > timeout:
+        print(f"Error: Timeout after {timeout}s waiting for workflow to complete", file=sys.stderr)
+        sys.exit(1)
+    
+    # List recent workflow runs
+    runs_url = f"https://api.github.com/repos/{repository}/actions/workflows/{workflow}/runs"
+    try:
+        response = requests.get(
+            runs_url,
+            headers=headers,
+            params={"branch": ref, "per_page": 10},
+            timeout=30
+        )
+        response.raise_for_status()
+        runs_data = response.json()
+    except requests.exceptions.RequestException as e:
+        print(f"Warning: Error fetching workflow runs: {e}", file=sys.stderr)
+        time.sleep(poll_interval)
+        continue
+    
+    # Find the run we triggered (by matching trigger_id in the run name)
+    if workflow_run_id is None:
+        for run in runs_data.get("workflow_runs", []):
+            run_name = run.get("name", "")
+            run_created_at = run.get("created_at")
+            
+            # Check run name contains our trigger_id (if workflow uses run-name with inputs)
+            if trigger_id in run_name:
+                workflow_run_id = run.get("id")
+                workflow_run_url = run.get("html_url")
+                workflow_run_status = run.get("status")
+                workflow_run_conclusion = run.get("conclusion")
+                print(f"Found workflow run: {workflow_run_url}", file=sys.stderr)
+                break
+        
+        if workflow_run_id is None:
+            print(f"Waiting for workflow run to appear... ({int(elapsed)}s elapsed)", file=sys.stderr)
+            time.sleep(poll_interval)
+            continue
+    else:
+        # We found the run, now check its status
+        run_url = f"https://api.github.com/repos/{repository}/actions/runs/{workflow_run_id}"
+        try:
+            response = requests.get(run_url, headers=headers, timeout=30)
+            response.raise_for_status()
+            run_data = response.json()
+            workflow_run_status = run_data.get("status")
+            workflow_run_conclusion = run_data.get("conclusion")
+        except requests.exceptions.RequestException as e:
+            print(f"Warning: Error fetching workflow run status: {e}", file=sys.stderr)
+            time.sleep(poll_interval)
+            continue
+    
+    # Check if workflow is complete
+    if workflow_run_status == "completed":
+        print(f"Workflow completed with conclusion: {workflow_run_conclusion}", file=sys.stderr)
+        print(f"Workflow URL: {workflow_run_url}", file=sys.stderr)
+        
+        if workflow_run_conclusion != "success":
+            print(f"Error: Workflow failed with conclusion: {workflow_run_conclusion}", file=sys.stderr)
+            sys.exit(1)
+        
+        break
+    
+    print(f"Workflow status: {workflow_run_status} ({int(elapsed)}s elapsed)", file=sys.stderr)
+    time.sleep(poll_interval)
+
+# Read the actual run_number from Swift metadata file
+# The workflow writes this to .run-id-{workflow_run_id} after uploading artifacts
+actual_run_number = None
+
+if all([project, workflow_run_id, swift_username, swift_password, swift_auth_url]):
+    print(f"Reading run_number metadata from Swift for workflow run {workflow_run_id}...", file=sys.stderr)
+    
+    # Configure rclone
+    config_args = [
+        "rclone", "config", "create",
+        remote_name,
+        "swift",
+        "user", swift_username,
+        "key", swift_password,
+        "auth", swift_auth_url,
+    ]
+    
+    if swift_region:
+        config_args.extend(["region", swift_region])
+    if swift_domain:
+        config_args.extend(["domain", swift_domain])
+    if swift_tenant:
+        config_args.extend(["tenant", swift_tenant])
+    if swift_tenant_domain:
+        config_args.extend(["tenant-domain", swift_tenant_domain])
+    if swift_tenant_id:
+        config_args.extend(["tenant-id", swift_tenant_id])
+    if swift_storage_url:
+        config_args.extend(["storage-url", swift_storage_url])
+    
+    try:
+        subprocess.run(config_args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        pass  # Config might already exist
+    
+    # Read the run_number metadata file
+    metadata_path = f"{bucket}/{project}/.run-id-{workflow_run_id}"
+    try:
+        result_cat = subprocess.run(
+            ["rclone", "cat", f"{remote_name}:{metadata_path}"],
+            check=True,
+            capture_output=True,
+            text=True
+        )
+        actual_run_number = int(result_cat.stdout.strip())
+        print(f"Found actual run_number from Swift metadata: {actual_run_number}", file=sys.stderr)
+    except subprocess.CalledProcessError as e:
+        print(f"Warning: Could not read run_number metadata from Swift: {e}", file=sys.stderr)
+        print(f"  Metadata path: {metadata_path}", file=sys.stderr)
+    except ValueError as e:
+        print(f"Warning: Invalid run_number in metadata: {e}", file=sys.stderr)
+else:
+    print("Warning: Swift credentials not configured or workflow_run_id missing", file=sys.stderr)
+
+# Use the actual run_number from Swift metadata, or default to "0" if unavailable
+# This works for all workflow types (livefs with Launchpad build numbers, base images with GitHub run_numbers)
+final_run_number = actual_run_number if actual_run_number is not None else 0
+
+# The version uses the actual run_number that was uploaded to Swift.
+# For livefs workflows, this is the Launchpad build number.
+# For base/sideload workflows, this is GitHub's run_number.
+# Consumers can use this to fetch artifacts from Swift at bucket/project/run_number/
+result = {
+    "version": {"ref": str(final_run_number)},
+    "metadata": [
+        {"name": "repository", "value": repository},
+        {"name": "workflow", "value": workflow},
+        {"name": "ref", "value": ref},
+        {"name": "status", "value": workflow_run_status or "triggered"},
+        {"name": "conclusion", "value": workflow_run_conclusion or ""},
+        {"name": "run_number", "value": str(final_run_number)},
+        {"name": "run_id", "value": str(workflow_run_id) if workflow_run_id else ""},
+        {"name": "run_url", "value": workflow_run_url or ""},
+    ],
+}
+
+json.dump(result, sys.stdout)
+print()

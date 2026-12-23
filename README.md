@@ -34,7 +34,9 @@ resource_types:
 | [`jira/`](jira/) | `jira` | `alpine:latest` | Interact with the Jira API | [`fourdollars/jira-resource`](https://github.com/fourdollars/jira-resource) (`0a79e57`) |
 | [`launchpad-bug/`](launchpad-bug/) | `launchpad-bug` | `ubuntu:jammy` | Watch and update Launchpad bugs | [`fourdollars/launchpad-bug-resource`](https://github.com/fourdollars/launchpad-bug-resource) (`f74cdfc`) |
 | [`lp-api/`](lp-api/) | `lp-api` | `ubuntu:jammy` | Interact with `https://api.launchpad.net/` using `lp-api` | [`fourdollars/lp-api-resource`](https://github.com/fourdollars/lp-api-resource) (`00483c6`) |
+| [`lp-livefs/`](lp-livefs/) | `lp-livefs` | `ubuntu:jammy-20230816` | Watch and trigger Launchpad livefs builds | [`canonical/concourse-lp-livefs-resource`](https://github.com/canonical/concourse-lp-livefs-resource) (`c8df36b`) |
 | [`mattermost-notification/`](mattermost-notification/) | `mattermost-notification` | `alpine:latest` | Send notifications to Mattermost incoming webhooks | [`fourdollars/mattermost-notification-resource`](https://github.com/fourdollars/mattermost-notification-resource) (`08b2f99`) |
+| [`oem-build-workflow/`](oem-build-workflow/) | `oem-build-workflow` | `ubuntu:26.04` | Trigger GitHub Actions workflows and track their artifacts in Swift | `concourse/oem-build-workflow-resource` in [`canonical/oem-pc-image-builder`](https://github.com/canonical/oem-pc-image-builder) (`661e0cf`) |
 | [`rclone/`](rclone/) | `rclone` | `rclone/rclone:latest` | Sync and transfer files using `rclone` | [`fourdollars/rclone-resource`](https://github.com/fourdollars/rclone-resource) (`be99a4d`) |
 | [`samba/`](samba/) | `samba` | `alpine:latest` | Interact with Samba/SMB shares | [`fourdollars/samba-resource`](https://github.com/fourdollars/samba-resource) (`ee04a3d`) |
 | [`trigger/`](trigger/) | `trigger` | `alpine:latest` | Generate a fresh digest on each `check` or `out` to trigger downstream jobs | [`fourdollars/trigger-resource`](https://github.com/fourdollars/trigger-resource) (`8fe0567`) |
@@ -45,10 +47,17 @@ resource_types:
 Images are built, smoke-tested, and published by [`.github/workflows/container.yml`](.github/workflows/container.yml):
 
 - **Pull requests to `main`:** Lints, builds, and smoke-tests only changed resource directories without pushing.
-- **Pushes to `main`:** Builds, smoke-tests, and publishes changed resource directories (or all 17 tags if the workflow itself changes) to `ghcr.io/canonical/oem-resource-types`.
-- **Weekly rebuild (`0 0 * * SUN` UTC):** Rebuilds and publishes all 17 tags to pick up upstream base image and package security updates.
+- **Pushes to `main`:** Builds, smoke-tests, and publishes changed resource directories (or all 19 tags if the workflow itself changes) to `ghcr.io/canonical/oem-resource-types`.
+- **Weekly rebuild (`0 0 * * SUN` UTC):** Rebuilds and publishes all 19 tags to pick up upstream base image and package security updates.
 - **Manual dispatch (`workflow_dispatch`):** Rebuild `all` or any single resource directory on demand.
 
 ## License
 
-MIT License — see [`LICENSE`](LICENSE) and each resource directory's `LICENSE` file.
+The repository is licensed under the MIT License, see [`LICENSE`](LICENSE), except for these resource types, which are licensed under the GNU Lesser General Public License version 3:
+
+| Directory | License |
+| --- | --- |
+| [`lp-livefs/`](lp-livefs/) | LGPL-3.0 |
+| [`oem-build-workflow/`](oem-build-workflow/) | LGPL-3.0 |
+
+See each resource directory's `LICENSE` file.
